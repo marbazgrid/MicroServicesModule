@@ -1,0 +1,3 @@
+com/devboard/gateway/filter/JwtAuthenticationFilter.class
+com/devboard/gateway/util/JwtUtil.class
+com/devboard/gateway/ApiGatewayApplication.class

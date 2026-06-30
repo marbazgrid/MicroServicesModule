@@ -1,0 +1,199 @@
+version: '3.8'
+
+# DevBoard Microservices — Full Stack
+# Covers: Service Discovery, Load Balancing, API Gateway, JWT Security,
+#         ELK Logs, Prometheus/Grafana Metrics, Zipkin Traces
+
+networks:
+  devboard-network:
+    driver: bridge
+
+volumes:
+  elasticsearch_data:
+  grafana_data:
+
+services:
+
+  # ─── Service Discovery ──────────────────────────────────────────────────────
+  eureka-server:
+    build: ./eureka-server
+    container_name: eureka-server
+    ports:
+      - "8761:8761"
+    networks:
+      - devboard-network
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:8761/actuator/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  # ─── API Gateway ────────────────────────────────────────────────────────────
+  api-gateway:
+    build: ./api-gateway
+    container_name: api-gateway
+    ports:
+      - "8080:8080"
+    environment:
+      - EUREKA_CLIENT_SERVICE_URL_DEFAULTZONE=http://admin:admin@eureka-server:8761/eureka/
+      - JWT_SECRET=dGhpcy1pcy1hLXZlcnktc2VjcmV0LWtleS1mb3ItZGV2Ym9hcmQtbWljcm9zZXJ2aWNlcw==
+      - MANAGEMENT_ZIPKIN_TRACING_ENDPOINT=http://zipkin:9411/api/v2/spans
+    depends_on:
+      eureka-server:
+        condition: service_healthy
+    networks:
+      - devboard-network
+    restart: on-failure
+
+  # ─── User Service ───────────────────────────────────────────────────────────
+  user-service:
+    build: ./user-service
+    container_name: user-service
+    ports:
+      - "8081:8081"
+    environment:
+      - EUREKA_CLIENT_SERVICE_URL_DEFAULTZONE=http://admin:admin@eureka-server:8761/eureka/
+      - JWT_SECRET=dGhpcy1pcy1hLXZlcnktc2VjcmV0LWtleS1mb3ItZGV2Ym9hcmQtbWljcm9zZXJ2aWNlcw==
+      - MANAGEMENT_ZIPKIN_TRACING_ENDPOINT=http://zipkin:9411/api/v2/spans
+      - LOGSTASH_HOST=logstash
+      - LOGSTASH_PORT=5000
+    depends_on:
+      eureka-server:
+        condition: service_healthy
+    networks:
+      - devboard-network
+    restart: on-failure
+
+  # ─── User Service (second instance — demonstrates Load Balancing) ────────────
+  user-service-2:
+    build: ./user-service
+    container_name: user-service-2
+    ports:
+      - "8083:8081"
+    environment:
+      - EUREKA_CLIENT_SERVICE_URL_DEFAULTZONE=http://admin:admin@eureka-server:8761/eureka/
+      - JWT_SECRET=dGhpcy1pcy1hLXZlcnktc2VjcmV0LWtleS1mb3ItZGV2Ym9hcmQtbWljcm9zZXJ2aWNlcw==
+      - MANAGEMENT_ZIPKIN_TRACING_ENDPOINT=http://zipkin:9411/api/v2/spans
+      - LOGSTASH_HOST=logstash
+      - LOGSTASH_PORT=5000
+    depends_on:
+      eureka-server:
+        condition: service_healthy
+    networks:
+      - devboard-network
+    restart: on-failure
+
+  # ─── Task Service ───────────────────────────────────────────────────────────
+  task-service:
+    build: ./task-service
+    container_name: task-service
+    ports:
+      - "8082:8082"
+    environment:
+      - EUREKA_CLIENT_SERVICE_URL_DEFAULTZONE=http://admin:admin@eureka-server:8761/eureka/
+      - JWT_SECRET=dGhpcy1pcy1hLXZlcnktc2VjcmV0LWtleS1mb3ItZGV2Ym9hcmQtbWljcm9zZXJ2aWNlcw==
+      - MANAGEMENT_ZIPKIN_TRACING_ENDPOINT=http://zipkin:9411/api/v2/spans
+      - LOGSTASH_HOST=logstash
+      - LOGSTASH_PORT=5000
+    depends_on:
+      eureka-server:
+        condition: service_healthy
+      user-service:
+        condition: service_started
+    networks:
+      - devboard-network
+    restart: on-failure
+
+  # ─── Distributed Tracing ────────────────────────────────────────────────────
+  zipkin:
+    image: openzipkin/zipkin:latest
+    container_name: zipkin
+    ports:
+      - "9411:9411"
+    networks:
+      - devboard-network
+
+  # ─── Metrics: Prometheus ────────────────────────────────────────────────────
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.retention.time=7d"
+    networks:
+      - devboard-network
+
+  # ─── Metrics: Grafana ───────────────────────────────────────────────────────
+  grafana:
+    image: grafana/grafana:latest
+    container_name: grafana
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_USERS_ALLOW_SIGN_UP=false
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+    depends_on:
+      - prometheus
+    networks:
+      - devboard-network
+
+  # ─── Logs: Elasticsearch ────────────────────────────────────────────────────
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.12.0
+    container_name: elasticsearch
+    ports:
+      - "9200:9200"
+      - "9300:9300"
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=false
+      - ES_JAVA_OPTS=-Xms512m -Xmx512m
+    volumes:
+      - elasticsearch_data:/usr/share/elasticsearch/data
+    networks:
+      - devboard-network
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:9200/_cluster/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+
+  # ─── Logs: Logstash ─────────────────────────────────────────────────────────
+  logstash:
+    image: docker.elastic.co/logstash/logstash:8.12.0
+    container_name: logstash
+    ports:
+      - "5000:5000/tcp"
+      - "5044:5044"
+      - "9600:9600"
+    volumes:
+      - ./logstash/logstash.conf:/usr/share/logstash/pipeline/logstash.conf:ro
+    environment:
+      - LS_JAVA_OPTS=-Xms256m -Xmx256m
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    networks:
+      - devboard-network
+
+  # ─── Logs: Kibana ───────────────────────────────────────────────────────────
+  kibana:
+    image: docker.elastic.co/kibana/kibana:8.12.0
+    container_name: kibana
+    ports:
+      - "5601:5601"
+    environment:
+      - ELASTICSEARCH_HOSTS=http://elasticsearch:9200
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    networks:
+      - devboard-network
